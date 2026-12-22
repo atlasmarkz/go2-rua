@@ -1,0 +1,6 @@
+# local playback only (sim/play.py); mujoco must match the version that wrote go2_flat.mjb
+mujoco==3.11.0
+onnxruntime
+numpy
+imageio
+imageio-ffmpeg

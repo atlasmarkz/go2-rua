@@ -8,6 +8,7 @@
 #
 # Colab drops a session about 30 minutes after its last code execution even while a background job runs, hence `watch`.
 set -euo pipefail
+export MSYS_NO_PATHCONV=1            # Git Bash on Windows would rewrite /content/... into a local path
 cd "$(dirname "$0")/.."
 S=go2-gait
 PY=${PYTHON:-python}
@@ -62,10 +63,12 @@ open(sys.argv[2], "w", encoding="utf-8", newline="\n").write(k.job_source(job))
 print("JOB", job)
 PYEOF
     colab sessions 2>/dev/null | grep -q "\[$S\]" || colab new -s "$S" --gpu T4
+    uploaded=
     for attempt in 1 2 3 4 5 6; do                    # a new VM can refuse connections for a while
-      colab upload -s "$S" "$TMP/job.py" /content/job.py && break
+      colab upload -s "$S" "$TMP/job.py" /content/job.py > "$TMP/upload.log" 2>&1 && { uploaded=1; break; }
       sleep 30
     done
+    [ -n "$uploaded" ] || { echo "upload failed: see $TMP/upload.log"; exit 1; }
     run_file "$TMP/start.py"
     ;;
   status) run_file "$TMP/status.py" ;;

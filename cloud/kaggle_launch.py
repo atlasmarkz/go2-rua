@@ -2,9 +2,9 @@
 
 Needs the kaggle CLI and the user's own Kaggle API token; this script never reads or prints the token.
 
-    KAGGLE_USERNAME=<name> python kaggle/launch.py push [--iterations 2000]
-    KAGGLE_USERNAME=<name> python kaggle/launch.py status
-    KAGGLE_USERNAME=<name> python kaggle/launch.py fetch        # -> runs/kaggle/<time>/
+    KAGGLE_USERNAME=<name> python cloud/kaggle_launch.py push [--iterations 2000]
+    KAGGLE_USERNAME=<name> python cloud/kaggle_launch.py status
+    KAGGLE_USERNAME=<name> python cloud/kaggle_launch.py fetch   # -> runs/kaggle/<time>/
 """
 
 import argparse
@@ -35,24 +35,41 @@ def git(*args):
     return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
+def make_job(a, out):
+    if git("status", "--porcelain", "--", "cloud", "sim"):
+        raise SystemExit("commit cloud/ and sim/ first: the run must name a commit")
+    commit = git("rev-parse", "HEAD")
+    if not git("branch", "-r", "--contains", commit):
+        raise SystemExit(f"commit {commit[:7]} is not on GitHub yet: push it first")
+    return {"commit": commit, "repo_commit": REPO_COMMIT, "num_envs": a.num_envs, "iterations": a.iterations,
+            "seed": a.seed, "train_hours": a.train_hours, "out": out}
+
+
+def job_source(job):
+    """cloud/job.py with JOB and sim/export.py written in."""
+    source = (ROOT / "cloud/job.py").read_text(encoding="utf-8")
+    export = base64.b64encode((ROOT / "sim/export.py").read_bytes()).decode()
+    for marker, line in (("JOB = {}  # written by the launcher", "JOB = " + repr(job)),
+                         ('EXPORT = ""  # written by the launcher (sim/export.py, base64)', f'EXPORT = "{export}"')):
+        assert marker in source
+        source = source.replace(marker, line, 1)
+    compile(source, "job.py", "exec")        # fail here, not on the worker
+    return source
+
+
+def add_job_arguments(p):
+    p.add_argument("--num-envs", type=int, default=4096)
+    p.add_argument("--iterations", type=int, default=2000)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--train-hours", type=float, default=5.0)
+
+
 def push(a, kernel):
     status = kaggle("kernels", "status", kernel)
     if re.search(r"QUEUED|RUNNING", status):
         raise SystemExit(f"{kernel} is busy: {status}")
-    if git("status", "--porcelain", "--", "kaggle", "sim"):
-        raise SystemExit("commit kaggle/ and sim/ first: the run must name a commit")
-    commit = git("rev-parse", "HEAD")
-    if not git("branch", "-r", "--contains", commit):
-        raise SystemExit(f"commit {commit[:7]} is not on GitHub yet: push it first")
-    job = {"commit": commit, "repo_commit": REPO_COMMIT, "num_envs": a.num_envs, "iterations": a.iterations,
-           "seed": a.seed, "train_hours": a.train_hours}
-    source = (ROOT / "kaggle/job.py").read_text(encoding="utf-8")
-    export = base64.b64encode((ROOT / "sim/export.py").read_bytes()).decode()
-    for marker, line in (("JOB = {}  # written by launch.py", "JOB = " + repr(job)),
-                         ('EXPORT = ""  # written by launch.py (sim/export.py, base64)', f'EXPORT = "{export}"')):
-        assert marker in source
-        source = source.replace(marker, line, 1)
-    compile(source, "job.py", "exec")
+    job = make_job(a, "/kaggle/working")
+    source = job_source(job)
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "job.py").write_text(source, encoding="utf-8")
         (Path(d) / "kernel-metadata.json").write_text(json.dumps({
@@ -70,10 +87,7 @@ def push(a, kernel):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("action", choices=["push", "status", "fetch"])
-    p.add_argument("--num-envs", type=int, default=4096)
-    p.add_argument("--iterations", type=int, default=2000)
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--train-hours", type=float, default=5.0)
+    add_job_arguments(p)
     a = p.parse_args()
     name = os.environ.get("KAGGLE_USERNAME", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):

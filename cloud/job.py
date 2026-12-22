@@ -1,6 +1,7 @@
-"""Train the Go2 velocity policy on a Kaggle GPU kernel (pushed by kaggle/launch.py, which fills JOB and EXPORT).
+"""Train the Go2 velocity policy on a cloud GPU (pushed by cloud/kaggle_launch.py or cloud/colab_launch.py, which fill
+JOB and EXPORT).
 
-Outputs in /kaggle/working: policy/ (policy.onnx, last checkpoint, params, tensorboard log), export/ (the compiled
+Outputs in JOB["out"]: policy/ (policy.onnx, last checkpoint, params, tensorboard log), export/ (the compiled
 model, per-command evaluation, a rollout for the local check), train.log, summary.json.
 """
 
@@ -14,11 +15,11 @@ import subprocess
 import sys
 import time
 
-JOB = {}  # written by launch.py
-EXPORT = ""  # written by launch.py (sim/export.py, base64)
+JOB = {}  # written by the launcher
+EXPORT = ""  # written by the launcher (sim/export.py, base64)
 
 REPO = "https://github.com/unitreerobotics/unitree_rl_mjlab.git"
-WORK, OUT = "/tmp/go2", "/kaggle/working"      # the environment stays out of the kernel output
+WORK = "/tmp/go2"                              # the environment stays out of the outputs
 START = time.time()
 
 
@@ -33,7 +34,9 @@ def tail(path, lines=60):
 
 
 def main():
+    OUT = JOB["out"]
     os.makedirs(WORK, exist_ok=True)
+    os.makedirs(OUT, exist_ok=True)
     repo, venv = f"{WORK}/unitree_rl_mjlab", f"{WORK}/venv"
     run(["git", "clone", "-q", REPO, repo])
     run(["git", "-C", repo, "checkout", "-q", JOB["repo_commit"]])
@@ -44,7 +47,8 @@ def main():
     run([python, "-c", "import torch; assert torch.cuda.is_available(), 'no GPU'; print(torch.cuda.get_device_name(0))"])
 
     env = dict(os.environ, MUJOCO_GL="egl", CUDA_VISIBLE_DEVICES="0", PYTHONUNBUFFERED="1")
-    env.pop("PYTHONPATH", None)
+    for name in ("PYTHONPATH", "MPLBACKEND"):      # notebook settings that break the venv
+        env.pop(name, None)
     train = [python, "scripts/train.py", "Unitree-GO2-Flat", "--env.scene.num-envs", str(JOB["num_envs"]),
              "--agent.max-iterations", str(JOB["iterations"]), "--agent.seed", str(JOB["seed"])]
     log = f"{OUT}/train.log"

@@ -9,6 +9,7 @@ The mujoco version must match the one that wrote go2_flat.mjb (see requirements-
 """
 
 import argparse
+import faulthandler
 from pathlib import Path
 import time
 
@@ -167,6 +168,7 @@ def main():
     p.add_argument("--video")
     p.add_argument("--check", action="store_true")
     a = p.parse_args()
+    faulthandler.enable()      # show where the viewer was if it crashes natively
     model_dir = Path(a.model_dir)
     robot = Go2(model_dir)
     if a.check:

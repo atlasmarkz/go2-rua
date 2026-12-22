@@ -3,3 +3,5 @@ __pycache__/
 .venv/
 third_party/
 runs/
+# compiled MuJoCo scene (40 MB); rebuild it as described in README.md
+models/**/*.mjb

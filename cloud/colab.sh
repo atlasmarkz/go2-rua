@@ -27,7 +27,7 @@ PYEOF
 
 cat > "$TMP/status.py" <<'PYEOF'
 import os, re, subprocess
-alive = subprocess.run("pgrep -f /content/job.py", shell=True, capture_output=True).returncode == 0
+alive = subprocess.run(["pgrep", "-f", "/content/job.py"], capture_output=True).returncode == 0
 print("JOB_STATE", "RUNNING" if alive else "EXITED")
 if os.path.exists("/content/out/job.log"):
     print("".join(open("/content/out/job.log", errors="replace").readlines()[-4:]))

@@ -11,6 +11,7 @@ The mujoco version must match the one that wrote go2_flat.mjb (see requirements-
 import argparse
 import faulthandler
 from pathlib import Path
+import threading
 import time
 
 import mujoco
@@ -149,17 +150,36 @@ def view(robot):
             return
         print(f"forward {command[0]:+.1f} m/s  left {command[1]:+.1f} m/s  turn {command[2]:+.1f} rad/s")
 
-    with mujoco.viewer.launch_passive(robot.model, robot.data, key_callback=key) as window:
+    # Closing the window destroys the viewer from its own thread, even while this loop is using it, which ends in an
+    # access violation. So the destroy is made to wait until the loop is between uses. (_Simulate is private to
+    # mujoco.viewer: check this when the mujoco version changes.)
+    guard, destroy = threading.Lock(), mujoco.viewer._Simulate.destroy
+
+    def destroy_between_uses(simulate):
+        with guard:
+            destroy(simulate)
+
+    mujoco.viewer._Simulate.destroy = destroy_between_uses
+
+    window = mujoco.viewer.launch_passive(robot.model, robot.data, key_callback=key)
+    try:
         window.cam.distance, window.cam.elevation, window.cam.azimuth = 2.4, -18, 120
-        while window.is_running():
+        while True:
             start = time.perf_counter()
-            with window.lock():
-                robot.step(command)
-                if robot.fallen:
-                    robot.reset()
-                window.cam.lookat[:] = robot.data.xpos[robot.base]
-            window.sync()
+            with guard:
+                if not window.is_running():
+                    break
+                with window.lock():
+                    robot.step(command)
+                    if robot.fallen:
+                        robot.reset()
+                    window.cam.lookat[:] = robot.data.xpos[robot.base]
+                window.sync()
             time.sleep(max(0.0, DECIMATION * robot.model.opt.timestep - (time.perf_counter() - start)))
+    finally:
+        with guard:
+            if window.is_running():     # left by Ctrl+C or an error: ask the window to close
+                window.close()
 
 
 def main():

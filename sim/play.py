@@ -19,7 +19,7 @@ import numpy as np
 import onnxruntime as ort
 
 ROOT = Path(__file__).resolve().parents[1]
-DECIMATION = 4                 # physics steps per policy step (0.005 s each: 50 Hz control)
+CONTROL_DT = 0.02              # the policy runs at 50 Hz (4 physics steps of 0.005 s in the training scene)
 PHASE_PERIOD = 0.6             # gait clock in the observation
 BASE_HEIGHT = 0.32
 # scripted drive for --video: (seconds, forward m/s, left m/s, turn-left rad/s)
@@ -27,9 +27,11 @@ SCRIPT = [(2, 0, 0, 0), (4, 0.8, 0, 0), (4, 0.5, 0, 0.8), (3, 0, 0.4, 0), (3, 0,
 
 
 class Go2:
-    def __init__(self, model_dir):
-        self.model = mujoco.MjModel.from_binary_path(str(model_dir / "go2_flat.mjb"))
+    def __init__(self, model_dir, model=None):
+        # model: another scene holding the same robot under the "robot/" prefix (nav/); default is the training scene
+        self.model = model or mujoco.MjModel.from_binary_path(str(model_dir / "go2_flat.mjb"))
         self.data = mujoco.MjData(self.model)
+        self.decimation = round(CONTROL_DT / self.model.opt.timestep)
         self.session = ort.InferenceSession(str(model_dir / "policy.onnx"), providers=["CPUExecutionProvider"])
         meta = self.session.get_modelmeta().custom_metadata_map
         self.input = self.session.get_inputs()[0].name
@@ -44,7 +46,8 @@ class Go2:
         self.vadr = self.model.jnt_dofadr[joints]
         acts = {int(self.model.actuator_trnid[i, 0]): i for i in range(self.model.nu)}
         self.act = [acts[j] for j in joints]
-        free = int(np.flatnonzero(self.model.jnt_type == mujoco.mjtJoint.mjJNT_FREE)[0])
+        free = next(j for j in np.flatnonzero(self.model.jnt_type == mujoco.mjtJoint.mjJNT_FREE)
+                    if self.model.body(self.model.jnt_bodyid[j]).name.startswith("robot/"))   # not a loose object
         self.root_q = int(self.model.jnt_qposadr[free])
         self.base = int(self.model.jnt_bodyid[free])
         gyro = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "robot/imu_ang_vel")
@@ -65,7 +68,7 @@ class Go2:
         d = self.data
         rot = d.xmat[self.base].reshape(3, 3)
         gravity = rot.T @ np.array([0.0, 0.0, -1.0])
-        angle = 2 * np.pi * ((self.steps * DECIMATION * self.model.opt.timestep) % PHASE_PERIOD) / PHASE_PERIOD
+        angle = 2 * np.pi * ((self.steps * CONTROL_DT) % PHASE_PERIOD) / PHASE_PERIOD
         moving = np.linalg.norm(command[:2]) + abs(command[2]) > 0.1
         phase = [np.sin(angle), np.cos(angle)] if moving else [0.0, 0.0]
         return np.concatenate([d.sensordata[self.gyro], gravity, command, phase, d.qpos[self.qadr] - self.default,
@@ -77,7 +80,7 @@ class Go2:
     def step(self, command):
         self.action = self.act_on(self.observe(np.asarray(command, float)))
         self.data.ctrl[self.act] = self.default + self.scale * self.action
-        for _ in range(DECIMATION):
+        for _ in range(self.decimation):
             mujoco.mj_step(self.model, self.data)
         mujoco.mj_forward(self.model, self.data)   # sensors and body poses of the new state
         self.steps += 1
@@ -175,7 +178,7 @@ def view(robot):
                         robot.reset()
                     window.cam.lookat[:] = robot.data.xpos[robot.base]
                 window.sync()
-            time.sleep(max(0.0, DECIMATION * robot.model.opt.timestep - (time.perf_counter() - start)))
+            time.sleep(max(0.0, CONTROL_DT - (time.perf_counter() - start)))
     finally:
         with guard:
             if window.is_running():     # left by Ctrl+C or an error: ask the window to close
